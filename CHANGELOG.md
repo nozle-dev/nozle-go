@@ -4,6 +4,16 @@ All notable changes to the nozle-go SDK will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Auto-pay. `CheckoutParams.SavePaymentMethod` and `CheckoutParams.PaymentMethods` (`"upi"`, `"card"`, `"bank_debit"`), each sent only when set. With Razorpay the result is `Type` "hosted" with `PaymentURL`, Nozle's setup page where the customer chooses a method, and `CheckoutID`. `ManagePaymentMethod` takes optional trailing `paymentMethods ...string` (existing calls compile unchanged) and returns that page (`Provider` "razorpay") for a Razorpay customer whose connection has auto-pay; without auto-pay it still returns 422 `razorpay_pays_by_link`, now also with `auto_pay_not_enabled`. New `Client.ListPaymentMethods(ctx, customerID)` returns the customer's saved `PaymentMethod`s (`Type`, `Status`, `MaxAmountCents`, `ExpiresAt`, provider references; never card or bank details). `PaymentMethod` is also the `Object` of the `payment_method.created`, `payment_method.updated` and `payment_method.deleted` webhooks. Needs the Engine with `GET /api/v1/customers/{id}/payment-methods` and the auto-pay forwarding.
+
+### Deprecated
+
+- `CheckoutResult.CustomerID`, `Recurring` and `MandateMaxAmountCents`: the Razorpay modal no longer registers a mandate; use `SavePaymentMethod`.
+
 ## [0.13.0] - 2026-10-22
 
 ### Added

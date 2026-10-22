@@ -40,6 +40,13 @@ func (c *Client) Checkout(ctx context.Context, p CheckoutParams) (CheckoutResult
 	if p.RegisterMandate != nil {
 		body["register_mandate"] = *p.RegisterMandate
 	}
+	// Auto-pay options are sent only when set, so the payment connection's defaults apply.
+	if p.SavePaymentMethod != nil {
+		body["save_payment_method"] = *p.SavePaymentMethod
+	}
+	if len(p.PaymentMethods) > 0 {
+		body["payment_methods"] = p.PaymentMethods
+	}
 	err := c.request(ctx, "checkout", "POST", false, "/api/v1/checkout", body, &out, p.IdempotencyKey)
 	c.subscriptions.forget(customer) // the paid or scheduled change may replace the active subscription
 	return out, err
@@ -57,11 +64,14 @@ func (c *Client) CheckoutInvoice(ctx context.Context, invoiceID, key string) (Ch
 	return out, err
 }
 
-// ManagePaymentMethod lets a Stripe customer add or replace their saved payment
-// method: send the customer to URL. Razorpay customers pay each invoice by payment
-// link, so for them it returns a 422 *APIError where HasCode("razorpay_pays_by_link")
-// is true. Needs a secret key. returnURL and key may be empty.
-func (c *Client) ManagePaymentMethod(ctx context.Context, customerID, returnURL, key string) (ManagePaymentMethodResult, error) {
+// ManagePaymentMethod lets a customer add or replace their saved payment method: send
+// the customer to URL, the Stripe billing page or, for Razorpay with auto-pay enabled,
+// Nozle's auto-pay setup page offering paymentMethods ("upi", "card", "bank_debit";
+// none: the methods enabled on the payment connection). A Razorpay customer without
+// auto-pay pays each invoice by payment link, so it returns a 422 *APIError where
+// HasCode("razorpay_pays_by_link") and HasCode("auto_pay_not_enabled") are true. Needs
+// a secret key. returnURL and key may be empty.
+func (c *Client) ManagePaymentMethod(ctx context.Context, customerID, returnURL, key string, paymentMethods ...string) (ManagePaymentMethodResult, error) {
 	var out struct {
 		ManagePaymentMethod ManagePaymentMethodResult `json:"manage_payment_method"`
 	}
@@ -72,11 +82,35 @@ func (c *Client) ManagePaymentMethod(ctx context.Context, customerID, returnURL,
 		return out.ManagePaymentMethod, err
 	}
 	var body any
+	fields := map[string]any{}
 	if returnURL != "" {
-		body = map[string]any{"return_url": returnURL}
+		fields["return_url"] = returnURL
+	}
+	if len(paymentMethods) > 0 {
+		fields["payment_methods"] = paymentMethods
+	}
+	if len(fields) > 0 {
+		body = fields
 	}
 	err := c.request(ctx, "manage_payment_method", "POST", false, "/api/v1/customers/"+segment(customerID)+"/payment-method/manage", body, &out, key)
 	return out.ManagePaymentMethod, err
+}
+
+// ListPaymentMethods returns the customer's saved payment methods: type, status and
+// mandate terms, never card or bank details. Needs a secret key.
+func (c *Client) ListPaymentMethods(ctx context.Context, customerID string) ([]PaymentMethod, error) {
+	var out struct {
+		PaymentMethods []PaymentMethod `json:"payment_methods"`
+	}
+	if err := validateKey(c.apiKey, "list_payment_methods"); err != nil {
+		return nil, err
+	}
+	if err := required("list_payment_methods", "customer_id", customerID); err != nil {
+		return nil, err
+	}
+	// shortcut: first page only (Core returns up to 100); add paging if a customer holds more.
+	err := c.request(ctx, "list_payment_methods", "GET", false, "/api/v1/customers/"+segment(customerID)+"/payment-methods", nil, &out, "")
+	return out.PaymentMethods, err
 }
 func (c *Client) CheckoutStatus(ctx context.Context, checkoutID string, scope CheckoutScope) (CheckoutStatus, error) {
 	var out CheckoutStatus

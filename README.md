@@ -83,23 +83,20 @@ if checkout.Type == "stripe" {
 
 Idempotency keys have two Stripe edge cases today. A new-subscription checkout retried while the subscription is still `incomplete` fails with HTTP 422 `validation_errors` containing `subscription_incomplete`, even with the same key; recover by calling `CheckoutInvoice` with the `InvoiceID` from the first response. An invoice checkout retried with the same key and a different body currently returns HTTP 500, not 409, so keep the body identical for one key.
 
-**Razorpay.** Razorpay supports only INR, and `AmountCents` is in paise. Return the `razorpay` result to the browser, open the modal there, and post the handler's three fields back to your backend. `VerifyCheckout` sends them to Nozle, which checks the signature and fetches the payment from Razorpay; the SDK does not check the signature locally. `CheckoutResult` also decodes `ExpiresAt`, and for a UPI AutoPay mandate (`RegisterMandate: &yes` in `CheckoutParams`) `CustomerID`, `Recurring` and `MandateMaxAmountCents`. Verify and status need an `sk_` key.
+**Razorpay.** Razorpay supports only INR, and `AmountCents` is in paise. Return the `razorpay` result to the browser, open the modal there, and post the handler's three fields back to your backend. `VerifyCheckout` sends them to Nozle, which checks the signature and fetches the payment from Razorpay; the SDK does not check the signature locally. `CheckoutResult` also decodes `ExpiresAt`. Verify and status need an `sk_` key.
 
 ```go
 // Backend: create.
-yes := true
 checkout, err := client.Checkout(ctx, nozle.CheckoutParams{
-    CustomerID:      "customer-123",
-    PlanCode:        "pro_monthly",
-    ReturnURL:       "https://merchant.example/billing/complete",
-    IdempotencyKey:  "customer-123-pro_monthly-v1",
-    RegisterMandate: &yes, // optional: UPI AutoPay
+    CustomerID:     "customer-123",
+    PlanCode:       "pro_monthly",
+    ReturnURL:      "https://merchant.example/billing/complete",
+    IdempotencyKey: "customer-123-pro_monthly-v1",
 })
 if err != nil { return err }
 if checkout.Type == "razorpay" {
     // Browser, after loading https://checkout.razorpay.com/v1/checkout.js:
     //   new Razorpay({key: KeyID, order_id: OrderID, amount: AmountCents, currency: Currency, handler}).open()
-    // For a mandate also pass customer_id: CustomerID and recurring: "1".
 }
 
 // Backend: verify what the handler returned, then poll until both statuses succeed.
@@ -129,7 +126,27 @@ if nozle.AsAPIError(err, &apiErr) && apiErr.HasCode("razorpay_requires_inr") {
 }
 ```
 
-`ManagePaymentMethod(ctx, customerID, returnURL, key)` is Stripe only: it returns a `ManagePaymentMethodResult` whose `URL` is the Stripe billing page where the customer adds or replaces a saved card. Razorpay customers pay each invoice by payment link, so for them it returns a 422 `*nozle.APIError` where `HasCode("razorpay_pays_by_link")` is true.
+**Auto-pay (save a payment method).** Set `SavePaymentMethod: &yes` in `CheckoutParams` to pay the first invoice and save the payment method for later invoices. With Razorpay the result is `Type` "hosted" with `PaymentURL` and `CheckoutID`: redirect the customer to `PaymentURL`, a Nozle page where they choose UPI, card or bank debit. `PaymentMethods` narrows the choice (default: the methods enabled on the payment connection). The provider page does not always send the customer back, so follow `CheckoutStatus` or the webhooks. A bank debit mandate can take a few working days to confirm; the subscription becomes active when its first invoice is paid.
+
+```go
+yes := true
+checkout, err := client.Checkout(ctx, nozle.CheckoutParams{
+    CustomerID: "customer-123", PlanCode: "pro_monthly", ReturnURL: returnURL,
+    SavePaymentMethod: &yes,
+    PaymentMethods:    []string{"upi", "card"}, // optional
+})
+if err == nil && checkout.Type == "hosted" {
+    http.Redirect(w, r, checkout.PaymentURL, http.StatusSeeOther)
+}
+
+// Saved methods: Type (card | upi | bank_debit), Status (pending | active | paused |
+// cancelled | rejected | inactive), MaxAmountCents and ExpiresAt. No card or bank details.
+methods, err := client.ListPaymentMethods(ctx, "customer-123")
+```
+
+Nozle sends `payment_method.created`, `payment_method.updated` and `payment_method.deleted` webhooks; decode their `Object` into `nozle.PaymentMethod`. Other error codes: `payment_method_not_enabled`, `customer_details_required`, `amount_exceeds_auto_pay_limit` and `no_payable_invoice`.
+
+`ManagePaymentMethod(ctx, customerID, returnURL, key, paymentMethods...)` returns a `ManagePaymentMethodResult` whose `URL` is the page where the customer adds or replaces their payment method: the Stripe billing page, or for Razorpay with auto-pay enabled Nozle's setup page offering `paymentMethods`. A Razorpay customer without auto-pay pays each invoice by payment link, so it returns a 422 `*nozle.APIError` where `HasCode("razorpay_pays_by_link")` and `HasCode("auto_pay_not_enabled")` are true.
 
 See the [Stripe](https://docs.nozle.dev/integrations/stripe) and [Razorpay](https://docs.nozle.dev/integrations/razorpay) integration guides for connection setup, webhooks, and limits.
 

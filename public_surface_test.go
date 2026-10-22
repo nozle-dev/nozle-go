@@ -139,3 +139,56 @@ func TestManagePaymentMethod(t *testing.T) {
 		t.Fatal("blank customer accepted")
 	}
 }
+
+func TestAutoPayCheckoutManageAndList(t *testing.T) {
+	var bodies []map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sk_contract" {
+			t.Error("missing authentication")
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		bodies = append(bodies, body)
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/api/v1/checkout":
+			w.Write([]byte(`{"type":"hosted","payment_url":"https://api.nozle.app/core/payment_methods/setup?token=s","checkout_id":"c1","amount_cents":1000,"currency":"INR"}`))
+		case r.Method == "POST" && r.URL.Path == "/api/v1/customers/cust/payment-method/manage":
+			w.Write([]byte(`{"manage_payment_method":{"url":"https://api.nozle.app/core/payment_methods/setup?token=m","expires_at":"2026-10-23T00:00:00Z","provider":"razorpay"}}`))
+		case r.Method == "GET" && r.URL.EscapedPath() == "/api/v1/customers/cust%2F1/payment-methods":
+			w.Write([]byte(`{"payment_methods":[{"nozle_id":"pm1","is_default":true,"type":"bank_debit","status":"pending","max_amount_cents":500000,"expires_at":"2036-10-22T00:00:00Z","payment_provider_type":"razorpay","provider_method_id":"token_1","created_at":"2026-10-22T00:00:00Z"}],"meta":{}}`))
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+		}
+	}))
+	defer server.Close()
+	client := nozle.New("sk_contract", nozle.WithBaseURL(server.URL))
+	ctx := context.Background()
+	yes := true
+	checkout, err := client.Checkout(ctx, nozle.CheckoutParams{CustomerID: "cust", PlanCode: "pro", SavePaymentMethod: &yes, PaymentMethods: []string{"upi", "bank_debit"}})
+	if err != nil || checkout.Type != "hosted" || !strings.Contains(checkout.PaymentURL, "/payment_methods/setup") || checkout.CheckoutID != "c1" {
+		t.Fatalf("checkout: %+v %v", checkout, err)
+	}
+	if !reflect.DeepEqual(bodies[0], map[string]any{"customer_id": "cust", "plan_code": "pro", "save_payment_method": true, "payment_methods": []any{"upi", "bank_debit"}}) {
+		t.Fatalf("checkout body: %v", bodies[0])
+	}
+	if _, err := client.Checkout(ctx, nozle.CheckoutParams{CustomerID: "cust", PlanCode: "pro"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, sent := bodies[1]["save_payment_method"]; sent || bodies[1]["payment_methods"] != nil {
+		t.Fatalf("unset auto-pay options sent: %v", bodies[1])
+	}
+	page, err := client.ManagePaymentMethod(ctx, "cust", "", "", "card")
+	if err != nil || page.Provider != "razorpay" || !reflect.DeepEqual(bodies[2], map[string]any{"payment_methods": []any{"card"}}) {
+		t.Fatalf("manage: %+v %v %v", page, err, bodies[2])
+	}
+	methods, err := client.ListPaymentMethods(ctx, "cust/1")
+	if err != nil || len(methods) != 1 || methods[0].Type != "bank_debit" || methods[0].Status != "pending" || methods[0].MaxAmountCents == nil || *methods[0].MaxAmountCents != 500000 || methods[0].ExternalCustomerID != "" {
+		t.Fatalf("list: %+v %v", methods, err)
+	}
+	if _, err := nozle.New("pk_browser", nozle.WithBaseURL(server.URL)).ListPaymentMethods(ctx, "cust"); err == nil {
+		t.Fatal("publishable key accepted")
+	}
+	if _, err := client.ListPaymentMethods(ctx, ""); err == nil {
+		t.Fatal("blank customer accepted")
+	}
+}

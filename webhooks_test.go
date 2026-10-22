@@ -2,6 +2,9 @@ package nozle
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -175,5 +178,19 @@ func TestWebhookHandler(t *testing.T) {
 	}
 	if w := post(v.HMACSignature, "fail"); w.Code != 500 {
 		t.Fatalf("handler error: %d", w.Code)
+	}
+}
+
+func TestPaymentMethodWebhookDecodesIntoPaymentMethod(t *testing.T) {
+	body := []byte(`{"webhook_type":"payment_method.updated","object_type":"payment_method","organization_id":"org_1","payment_method":{"nozle_id":"pm_1","type":"bank_debit","status":"active","max_amount_cents":500000}}`)
+	mac := hmac.New(sha256.New, []byte("key"))
+	mac.Write(body)
+	event, err := New("sk_test").VerifyWebhook(context.Background(), body, webhookHeader(base64.StdEncoding.EncodeToString(mac.Sum(nil)), "hmac"), "key")
+	if err != nil || event.Type != "payment_method.updated" || event.ObjectType != "payment_method" {
+		t.Fatalf("event: %+v %v", event, err)
+	}
+	var method PaymentMethod
+	if err := json.Unmarshal(event.Object, &method); err != nil || method.Type != "bank_debit" || method.Status != "active" || *method.MaxAmountCents != 500000 {
+		t.Fatalf("payment method: %+v %v", method, err)
 	}
 }

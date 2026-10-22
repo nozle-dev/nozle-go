@@ -62,22 +62,55 @@ type CheckoutParams struct {
 	QuoteID          string
 	ExternalEntityID string
 	IdempotencyKey   string
-	RegisterMandate  *bool
+	// RegisterMandate is the older name of SavePaymentMethod.
+	RegisterMandate *bool
+	// SavePaymentMethod also sets up auto-pay: later invoices are charged to the saved
+	// payment method. With Razorpay the result is Type "hosted" with PaymentURL, Nozle's
+	// page where the customer chooses a method.
+	SavePaymentMethod *bool
+	// PaymentMethods narrows the auto-pay methods offered ("upi", "card", "bank_debit").
+	// Empty: the methods enabled on the payment connection.
+	PaymentMethods []string
 }
 
-// ManagePaymentMethodResult is the result of ManagePaymentMethod (Stripe only).
+// ManagePaymentMethodResult is the result of ManagePaymentMethod.
 type ManagePaymentMethodResult struct {
-	// URL is the Stripe billing page to redirect the customer to.
+	// URL is the page to redirect the customer to: the Stripe billing page, or for
+	// Razorpay with auto-pay Nozle's auto-pay setup page.
 	URL       string `json:"url"`
 	ExpiresAt string `json:"expires_at"`
-	// Provider is "stripe".
+	// Provider is "stripe" or "razorpay".
 	Provider string `json:"provider"`
+}
+
+// PaymentMethod is a saved payment method (an auto-pay mandate for Razorpay). Nozle
+// keeps provider references and mandate state only, never card, UPI or bank details.
+// It is also the Object of the payment_method.created, payment_method.updated and
+// payment_method.deleted webhooks.
+type PaymentMethod struct {
+	NozleID   string `json:"nozle_id"`
+	IsDefault bool   `json:"is_default"`
+	// Type is "card", "upi" or "bank_debit"; other Stripe method types pass through.
+	Type string `json:"type"`
+	// Status is "pending" (until the provider confirms the mandate; bank debit can take
+	// a few working days), "active", "paused", "cancelled", "rejected" or "inactive".
+	Status string `json:"status"`
+	// MaxAmountCents is the mandate limit per debit; nil without one.
+	MaxAmountCents *int `json:"max_amount_cents"`
+	// ExpiresAt is when the mandate expires (RFC 3339); empty without one.
+	ExpiresAt           string `json:"expires_at"`
+	ExternalCustomerID  string `json:"external_customer_id"`
+	PaymentProviderCode string `json:"payment_provider_code"`
+	PaymentProviderName string `json:"payment_provider_name"`
+	PaymentProviderType string `json:"payment_provider_type"`
+	ProviderMethodID    string `json:"provider_method_id"`
+	CreatedAt           string `json:"created_at"`
 }
 
 // CheckoutResult is the response from the /api/v1/checkout endpoint. Type selects
 // which fields are set: "stripe" (ClientSecret), "razorpay" (KeyID, OrderID,
-// AmountCents, Currency, ExpiresAt, and for a mandate CustomerID, Recurring and
-// MandateMaxAmountCents), "hosted" (PaymentURL), "processing" (CheckoutID and
+// AmountCents, Currency, ExpiresAt), "hosted" (PaymentURL: a Razorpay payment link, or
+// Nozle's auto-pay setup page with SavePaymentMethod), "processing" (CheckoutID and
 // Status: Razorpay while the order is created, or Stripe when a quoted upgrade is
 // replayed while its webhook is pending), "completed" and "scheduled". Fields that
 // do not apply stay at their zero value.
@@ -98,8 +131,8 @@ type CheckoutResult struct {
 	Currency       string      `json:"currency"`
 	// ExpiresAt is set on Razorpay, hosted and processing results.
 	ExpiresAt string `json:"expires_at"`
-	// CustomerID, Recurring and MandateMaxAmountCents are set only on a Razorpay
-	// mandate checkout. Pass CustomerID and recurring "1" to the Razorpay modal.
+	// Deprecated: CustomerID, Recurring and MandateMaxAmountCents belonged to the Razorpay
+	// modal mandate checkout; auto-pay is now set up on a hosted page (SavePaymentMethod).
 	CustomerID            string `json:"customer_id"`
 	Recurring             bool   `json:"recurring"`
 	MandateMaxAmountCents int    `json:"mandate_max_amount_cents"`
