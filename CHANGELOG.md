@@ -4,6 +4,12 @@ All notable changes to the nozle-go SDK will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- `Plans` follows `meta.next_page` and returns every plan (it sends `page` and `per_page=100`). Before, an organization with more than 100 plans lost the rest. It returns an error after 100 pages.
+
 ## [0.13.0] - 2026-10-22
 
 ### Added
